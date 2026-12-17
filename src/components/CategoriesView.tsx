@@ -96,7 +96,7 @@ export const CategoriesView: React.FC<CategoriesViewProps> = ({
                 onChange={(e) => setNewName(e.target.value)}
                 placeholder="z. B. Finanzen, Studium, Fitness…"
                 maxLength={32}
-                className="mt-1.5 min-h-[44px] w-full rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#5E8BFF] focus:bg-white focus:outline-none dark:border-white/[0.08] dark:bg-[#0E1014] dark:text-[#F2F4F7] dark:placeholder:text-[#636B78]"
+                className="mt-1.5 min-h-[44px] w-full rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#5E8BFF] focus:bg-white focus:outline-none dark:border-white/[0.08] dark:bg-[#0E1014] dark:text-[#F2F4F7] dark:placeholder:text-[#636B78] dark:focus:bg-[#11141B]"
               />
             </label>
 

@@ -157,7 +157,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               placeholder="Dein Vorname (optional)"
               maxLength={32}
               aria-label="Dein Vorname für die Begrüßung"
-              className="mt-3.5 min-h-[44px] w-full rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#5E8BFF] focus:bg-white focus:outline-none dark:border-white/[0.08] dark:bg-[#0E1014] dark:text-[#F2F4F7] dark:placeholder:text-[#636B78]"
+              className="mt-3.5 min-h-[44px] w-full rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#5E8BFF] focus:bg-white focus:outline-none dark:border-white/[0.08] dark:bg-[#0E1014] dark:text-[#F2F4F7] dark:placeholder:text-[#636B78] dark:focus:bg-[#11141B]"
             />
           </section>
 
@@ -398,7 +398,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <button
                   type="button"
                   onClick={copyCommands}
-                  className="absolute right-2.5 top-2.5 inline-flex min-h-[32px] items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 text-[11px] font-medium text-slate-700 hover:bg-slate-50 dark:border-white/[0.1] dark:bg-[#16191F] dark:text-[#D5DBE3]"
+                  className="absolute right-2.5 top-2.5 inline-flex min-h-[32px] items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 text-[11px] font-medium text-slate-700 hover:bg-slate-50 dark:border-white/[0.1] dark:bg-[#16191F] dark:text-[#D5DBE3] dark:hover:bg-[#1E222B]"
                 >
                   {copiedCmd ? (
                     <>

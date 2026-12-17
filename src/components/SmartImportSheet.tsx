@@ -1,9 +1,10 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
   Check,
   ClipboardPaste,
   Cpu,
+  Eraser,
   FileText,
   MapPin,
   Sparkles,
@@ -18,6 +19,7 @@ import {
   LocalAIStatus,
   LocalEngineMode,
   ParsedDraftTask,
+  parseTextOfflineNLP,
   SAMPLE_CHATGPT_TEXT,
 } from '../utils/localAIParser';
 
@@ -41,9 +43,12 @@ export const SmartImportSheet: React.FC<SmartImportSheetProps> = ({
   const [aiStatus, setAiStatus] = useState<LocalAIStatus>({
     pixelNanoAvailable: false,
     pixelNanoState: 'unavailable',
-    label: 'Lokale Offline-Engine (100 % auf dem Gerät)',
+    label: 'Lokale Offline-KI (100 % auf deinem Gerät)',
   });
   const [pasteNotice, setPasteNotice] = useState<string | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const debounceRef = useRef<number | null>(null);
+  const userEditedDraftsRef = useRef(false);
 
   useEffect(() => {
     if (!open) return;
@@ -61,60 +66,143 @@ export const SmartImportSheet: React.FC<SmartImportSheetProps> = ({
     };
   }, [open, onClose]);
 
-  const runAnalysis = async (sourceText: string) => {
-    const trimmed = sourceText.trim();
-    if (!trimmed) {
+  const runAnalysis = useCallback(
+    async (sourceText: string, usePixelIfReady = false) => {
+      const trimmed = sourceText.trim();
+      if (!trimmed) {
+        setDrafts([]);
+        setUsedEngine(null);
+        return;
+      }
+
+      // 1. Instant 0ms offline parse so tasks appear IMMEDIATELY on Android/Pixel
+      const instantTasks = parseTextOfflineNLP(trimmed, categories);
+      userEditedDraftsRef.current = false;
+      setDrafts(instantTasks);
+      setUsedEngine('offline-nlp');
+
+      // 2. If Pixel On-Device Gemini Nano is already downloaded & explicitly requested, refine cleanly
+      if (usePixelIfReady && aiStatus.pixelNanoAvailable) {
+        setIsAnalyzing(true);
+        try {
+          const refined = await analyzeTextLocally(trimmed, categories, true);
+          if (!userEditedDraftsRef.current && refined.tasks.length > 0) {
+            setDrafts(refined.tasks);
+            setUsedEngine(refined.usedEngine);
+          }
+        } finally {
+          setIsAnalyzing(false);
+        }
+      }
+    },
+    [categories, aiStatus.pixelNanoAvailable]
+  );
+
+  // Auto-parse smoothly whenever the user types or pastes text
+  const handleTextChange = (nextText: string) => {
+    setInputText(nextText);
+    setPasteNotice(null);
+    if (debounceRef.current) {
+      window.clearTimeout(debounceRef.current);
+    }
+    if (!nextText.trim()) {
       setDrafts([]);
       setUsedEngine(null);
       return;
     }
-    setIsAnalyzing(true);
-    try {
-      const result = await analyzeTextLocally(trimmed, categories, aiStatus.pixelNanoAvailable);
-      setDrafts(result.tasks);
-      setUsedEngine(result.usedEngine);
-    } finally {
-      setIsAnalyzing(false);
+    debounceRef.current = window.setTimeout(() => {
+      runAnalysis(nextText, false);
+    }, 240);
+  };
+
+  // Native paste event fires reliably on Android WebView & Gboard clipboard bar!
+  const handleNativePaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    setPasteNotice(null);
+    const pasted = e.clipboardData?.getData('text/plain');
+    if (pasted && pasted.trim()) {
+      const el = e.currentTarget;
+      const start = el.selectionStart ?? inputText.length;
+      const end = el.selectionEnd ?? inputText.length;
+      const combined = inputText.slice(0, start) + pasted + inputText.slice(end);
+      // Let browser finish paste or apply immediately + trigger instant analysis
+      window.setTimeout(() => {
+        const currentVal = textareaRef.current?.value ?? combined;
+        setInputText(currentVal);
+        runAnalysis(currentVal, aiStatus.pixelNanoAvailable);
+      }, 20);
     }
   };
 
-  const handlePasteFromClipboard = async () => {
+  useEffect(() => {
+    return () => {
+      if (debounceRef.current) window.clearTimeout(debounceRef.current);
+    };
+  }, []);
+
+  const handlePasteButton = async () => {
     setPasteNotice(null);
     try {
-      const text = await navigator.clipboard.readText();
-      if (text.trim()) {
-        setInputText(text);
-        await runAnalysis(text);
-      } else {
-        setPasteNotice('Die Zwischenablage ist leer.');
+      if (navigator.clipboard && typeof navigator.clipboard.readText === 'function') {
+        const text = await navigator.clipboard.readText();
+        if (text && text.trim()) {
+          setInputText(text);
+          await runAnalysis(text, aiStatus.pixelNanoAvailable);
+          return;
+        }
+        setPasteNotice('Deine Zwischenablage ist aktuell leer.');
+        return;
       }
     } catch {
-      setPasteNotice('Bitte tippe ins Textfeld und füge den Text direkt über die Tastatur ein.');
+      // Android WebView / APK often restricts direct clipboard.readText() for privacy
     }
+
+    // Focus textarea so the Pixel keyboard / Gboard clipboard strip opens immediately
+    textareaRef.current?.focus();
+    setPasteNotice(
+      'Tippe einfach ins Feld oben (lange drücken → Einfügen) oder nutze die Zwischenablage deiner Pixel-Tastatur – der Text wird automatisch erkannt.'
+    );
   };
 
   const handleLoadSample = async () => {
     setPasteNotice(null);
     setInputText(SAMPLE_CHATGPT_TEXT);
-    await runAnalysis(SAMPLE_CHATGPT_TEXT);
+    await runAnalysis(SAMPLE_CHATGPT_TEXT, false);
+  };
+
+  const handleClear = () => {
+    setInputText('');
+    setDrafts([]);
+    setUsedEngine(null);
+    setPasteNotice(null);
+    textareaRef.current?.focus();
   };
 
   const updateDraft = (draftId: string, partial: Partial<ParsedDraftTask>) => {
+    userEditedDraftsRef.current = true;
     setDrafts((prev) =>
       prev.map((d) => (d.draftId === draftId ? { ...d, ...partial } : d))
     );
   };
 
   const removeDraft = (draftId: string) => {
+    userEditedDraftsRef.current = true;
     setDrafts((prev) => prev.filter((d) => d.draftId !== draftId));
   };
 
   const selectedDrafts = drafts.filter((d) => d.selected && d.title.trim().length > 0);
 
   const handleConfirmImport = () => {
-    if (selectedDrafts.length === 0) return;
+    // Even if user tapped "Übernehmen" before debounce finished, parse immediately so it NEVER fails
+    let itemsToImport = selectedDrafts;
+    if (itemsToImport.length === 0 && inputText.trim()) {
+      const immediate = parseTextOfflineNLP(inputText.trim(), categories);
+      itemsToImport = immediate.filter((d) => d.title.trim().length > 0);
+    }
+
+    if (itemsToImport.length === 0) return;
+
     onImportTasks(
-      selectedDrafts.map((d) => ({
+      itemsToImport.map((d) => ({
         title: d.title,
         notes: d.notes,
         priority: d.priority,
@@ -129,8 +217,11 @@ export const SmartImportSheet: React.FC<SmartImportSheetProps> = ({
     setInputText('');
     setDrafts([]);
     setUsedEngine(null);
+    setPasteNotice(null);
     onClose();
   };
+
+  const canImport = selectedDrafts.length > 0 || inputText.trim().length >= 2;
 
   return (
     <AnimatePresence>
@@ -145,23 +236,23 @@ export const SmartImportSheet: React.FC<SmartImportSheetProps> = ({
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            transition={{ duration: 0.18 }}
+            transition={{ duration: 0.16 }}
             onClick={onClose}
             className="fixed inset-0 bg-black/65 backdrop-blur-xs"
           />
 
           <motion.div
-            initial={{ opacity: 0, y: 40 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: 32 }}
-            transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
-            className="relative z-10 flex max-h-[93dvh] w-full flex-col overflow-hidden rounded-t-3xl border border-slate-200 bg-white dark:border-white/[0.08] dark:bg-[#131519] sm:max-w-2xl sm:rounded-2xl"
+            initial={{ opacity: 0, scale: 0.98 }}
+            animate={{ opacity: 1, scale: 1 }}
+            exit={{ opacity: 0, scale: 0.98 }}
+            transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
+            className="relative z-10 flex max-h-[90dvh] w-full flex-col overflow-hidden rounded-t-3xl border border-slate-200 bg-white dark:border-white/[0.08] dark:bg-[#131519] sm:max-w-2xl sm:rounded-2xl"
           >
             {/* Mobile grab handle */}
-            <div className="mx-auto mt-2.5 h-1.5 w-10 rounded-full bg-slate-200 dark:bg-white/[0.14] sm:hidden" />
+            <div className="mx-auto mt-2.5 h-1.5 w-10 shrink-0 rounded-full bg-slate-200 dark:bg-white/[0.14] sm:hidden" />
 
             {/* Header */}
-            <div className="flex items-start justify-between gap-3 border-b border-slate-200/75 px-5 py-4 dark:border-white/[0.06]">
+            <div className="flex shrink-0 items-start justify-between gap-3 border-b border-slate-200/75 px-5 py-3.5 dark:border-white/[0.06]">
               <div>
                 <h2
                   id="smart-import-title"
@@ -185,7 +276,7 @@ export const SmartImportSheet: React.FC<SmartImportSheetProps> = ({
             </div>
 
             {/* Scrollable Body */}
-            <div className="flex-1 space-y-5 overflow-y-auto px-5 py-5">
+            <div className="flex-1 space-y-5 overflow-y-auto overscroll-contain px-5 py-4">
               {/* Text Input Area */}
               <div>
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -193,13 +284,13 @@ export const SmartImportSheet: React.FC<SmartImportSheetProps> = ({
                     htmlFor="smart-import-textarea"
                     className="text-xs font-medium text-slate-600 dark:text-[#9BA3B0]"
                   >
-                    ChatGPT-Plan, Liste oder freien Text einfügen
+                    ChatGPT-Plan oder Text hier einfügen
                   </label>
                   <div className="flex items-center gap-1.5">
                     <button
                       type="button"
-                      onClick={handlePasteFromClipboard}
-                      className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-slate-200 px-2.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 dark:border-white/[0.09] dark:text-[#D5DBE3] dark:hover:bg-white/[0.05] whitespace-nowrap"
+                      onClick={handlePasteButton}
+                      className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-slate-200 px-2.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 dark:border-white/[0.09] dark:text-[#D5DBE3] dark:hover:bg-white/[0.05] whitespace-nowrap"
                     >
                       <ClipboardPaste className="h-3.5 w-3.5" />
                       Einfügen
@@ -207,55 +298,67 @@ export const SmartImportSheet: React.FC<SmartImportSheetProps> = ({
                     <button
                       type="button"
                       onClick={handleLoadSample}
-                      className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-slate-200 px-2.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 dark:border-white/[0.09] dark:text-[#D5DBE3] dark:hover:bg-white/[0.05] whitespace-nowrap"
+                      className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-slate-200 px-2.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 dark:border-white/[0.09] dark:text-[#D5DBE3] dark:hover:bg-white/[0.05] whitespace-nowrap"
                     >
                       <FileText className="h-3.5 w-3.5" />
                       Beispiel
                     </button>
+                    {inputText && (
+                      <button
+                        type="button"
+                        onClick={handleClear}
+                        aria-label="Textfeld leeren"
+                        className="inline-flex min-h-[36px] items-center gap-1 rounded-lg border border-slate-200 px-2.5 text-xs font-medium text-slate-500 transition-colors hover:bg-slate-50 dark:border-white/[0.09] dark:text-[#8E96A4] dark:hover:bg-white/[0.05]"
+                      >
+                        <Eraser className="h-3.5 w-3.5" />
+                      </button>
+                    )}
                   </div>
                 </div>
 
                 <textarea
+                  ref={textareaRef}
                   id="smart-import-textarea"
                   rows={5}
                   value={inputText}
-                  onChange={(e) => setInputText(e.target.value)}
-                  placeholder={`z. B. aus ChatGPT kopieren:\n- Morgen 15:30 Zahnarzt in der Innenstadt (wichtig)\n- Freitag 19:00 Abendessen bei Vapiano\n- Täglich 07:30 20 Min joggen im Park`}
-                  className="mt-2 w-full resize-y rounded-xl border border-slate-200 bg-slate-50/80 p-3.5 text-sm leading-relaxed text-slate-900 placeholder:text-slate-400 focus:border-[#5E8BFF] focus:bg-white focus:outline-none dark:border-white/[0.08] dark:bg-[#0E1014] dark:text-[#F2F4F7] dark:placeholder:text-[#636B78]"
+                  onChange={(e) => handleTextChange(e.target.value)}
+                  onPaste={handleNativePaste}
+                  placeholder={`Text aus ChatGPT kopieren und hier einfügen…\n\nBeispiel:\n- Morgen 15:30 Zahnarzt in der Innenstadt (wichtig)\n- Freitag 19:00 Abendessen bei Vapiano`}
+                  className="mt-2 w-full resize-y rounded-xl border border-slate-200 bg-slate-50/80 p-3.5 text-[15px] leading-relaxed text-slate-900 placeholder:text-slate-400 focus:border-[#5E8BFF] focus:bg-white focus:outline-none dark:border-white/[0.08] dark:bg-[#0E1014] dark:text-[#F2F4F7] dark:placeholder:text-[#636B78] dark:focus:bg-[#11141B]"
                 />
 
                 {pasteNotice && (
-                  <p className="mt-1.5 text-xs text-[#E5A93C]">{pasteNotice}</p>
+                  <p className="mt-2 text-xs leading-relaxed text-[#E5A93C]">{pasteNotice}</p>
                 )}
 
-                <div className="mt-3 flex items-center justify-between gap-3">
+                <div className="mt-2.5 flex items-center justify-between gap-3">
                   <p className="text-[11.5px] text-slate-500 dark:text-[#78808E]">
-                    Erkennt automatisch Was, Wann (Datum & Uhrzeit), Wo (Ort), Priorität & Wiederholung – komplett offline.
+                    Erkennt automatisch Was, Wann, Wo (Ort), Priorität & Wiederholung – live beim Einfügen.
                   </p>
                   <button
                     type="button"
                     disabled={!inputText.trim() || isAnalyzing}
-                    onClick={() => runAnalysis(inputText)}
-                    className="inline-flex min-h-[42px] shrink-0 items-center gap-2 rounded-xl bg-slate-900 px-4 text-xs font-medium text-white transition-all hover:bg-slate-800 disabled:opacity-40 dark:bg-[#5E8BFF] dark:hover:bg-[#4E7CF5] whitespace-nowrap"
+                    onClick={() => runAnalysis(inputText, aiStatus.pixelNanoAvailable)}
+                    className="inline-flex min-h-[40px] shrink-0 items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 text-xs font-medium text-white transition-all hover:bg-slate-800 disabled:opacity-40 dark:bg-white/[0.1] dark:hover:bg-white/[0.16] whitespace-nowrap"
                   >
-                    <Sparkles className="h-3.5 w-3.5" />
-                    <span>{isAnalyzing ? 'Analysiere…' : 'Text analysieren'}</span>
+                    <Sparkles className="h-3.5 w-3.5 text-[#5E8BFF]" />
+                    <span>{isAnalyzing ? 'Prüfe…' : 'Neu erkennen'}</span>
                   </button>
                 </div>
               </div>
 
               {/* Extracted Drafts Preview */}
               {drafts.length > 0 && (
-                <div className="space-y-3 border-t border-slate-200/75 pt-5 dark:border-white/[0.06]">
+                <div className="space-y-3 border-t border-slate-200/75 pt-4 dark:border-white/[0.06]">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <h3 className="font-display text-sm font-semibold text-slate-900 dark:text-[#F2F4F7]">
-                      Erkannte Aufgaben ({selectedDrafts.length} von {drafts.length} ausgewählt)
+                    <h3 className="font-display text-sm font-semibold text-slate-900 dark:text-[#F2F4F7] tabular-nums">
+                      Erkannte Aufgaben ({selectedDrafts.length} von {drafts.length})
                     </h3>
                     {usedEngine && (
                       <span className="text-xs text-slate-500 dark:text-[#8E96A4]">
                         {usedEngine === 'pixel-nano'
-                          ? 'Erkannt mit Pixel On-Device KI'
-                          : 'Erkannt mit lokaler Offline-Engine'}
+                          ? 'Pixel On-Device KI'
+                          : 'Lokale Offline-Erkennung'}
                       </span>
                     )}
                   </div>
@@ -270,7 +373,6 @@ export const SmartImportSheet: React.FC<SmartImportSheetProps> = ({
                             : 'border-slate-200/60 bg-transparent opacity-55 dark:border-white/[0.05]'
                         }`}
                       >
-                        {/* Row 1: Checkbox + Editable Title + Delete */}
                         <div className="flex items-center gap-2.5">
                           <button
                             type="button"
@@ -278,7 +380,7 @@ export const SmartImportSheet: React.FC<SmartImportSheetProps> = ({
                               updateDraft(draft.draftId, { selected: !draft.selected })
                             }
                             aria-label="Aufgabe für Import auswählen"
-                            className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-md border transition-colors ${
+                            className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border transition-colors ${
                               draft.selected
                                 ? 'border-[#5E8BFF] bg-[#5E8BFF] text-white'
                                 : 'border-slate-300 dark:border-white/[0.2]'
@@ -294,20 +396,19 @@ export const SmartImportSheet: React.FC<SmartImportSheetProps> = ({
                               updateDraft(draft.draftId, { title: e.target.value })
                             }
                             aria-label="Aufgabentitel"
-                            className="min-h-[38px] flex-1 rounded-lg bg-transparent px-2 text-sm font-medium text-slate-900 focus:bg-white focus:outline-none focus:ring-1 focus:ring-[#5E8BFF] dark:text-[#F2F4F7] dark:focus:bg-[#161920]"
+                            className="min-h-[40px] flex-1 rounded-lg bg-transparent px-2 text-sm font-medium text-slate-900 focus:bg-white focus:outline-none focus:ring-1 focus:ring-[#5E8BFF] dark:text-[#F2F4F7] dark:focus:bg-[#161920]"
                           />
 
                           <button
                             type="button"
                             onClick={() => removeDraft(draft.draftId)}
                             aria-label="Entwurf entfernen"
-                            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-slate-400 hover:bg-red-500/10 hover:text-[#EF6461]"
+                            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-slate-400 hover:bg-red-500/10 hover:text-[#EF6461]"
                           >
                             <Trash2 className="h-4 w-4" />
                           </button>
                         </div>
 
-                        {/* Row 2: Wann (Date + Time) & Wo (Location) */}
                         <div className="mt-2.5 grid grid-cols-2 gap-2 sm:grid-cols-3">
                           <input
                             type="date"
@@ -316,7 +417,7 @@ export const SmartImportSheet: React.FC<SmartImportSheetProps> = ({
                               updateDraft(draft.draftId, { dueDate: e.target.value || null })
                             }
                             aria-label="Datum"
-                            className="font-mono-num min-h-[38px] rounded-lg border border-slate-200 bg-white px-2.5 text-xs text-slate-800 focus:border-[#5E8BFF] focus:outline-none dark:border-white/[0.08] dark:bg-[#15181F] dark:text-[#E2E6EC]"
+                            className="font-mono-num min-h-[40px] rounded-lg border border-slate-200 bg-white px-2.5 text-xs text-slate-800 focus:border-[#5E8BFF] focus:outline-none dark:border-white/[0.08] dark:bg-[#15181F] dark:text-[#E2E6EC]"
                           />
 
                           <input
@@ -329,7 +430,7 @@ export const SmartImportSheet: React.FC<SmartImportSheetProps> = ({
                               })
                             }
                             aria-label="Uhrzeit"
-                            className="font-mono-num min-h-[38px] rounded-lg border border-slate-200 bg-white px-2.5 text-xs text-slate-800 focus:border-[#5E8BFF] focus:outline-none dark:border-white/[0.08] dark:bg-[#15181F] dark:text-[#E2E6EC]"
+                            className="font-mono-num min-h-[40px] rounded-lg border border-slate-200 bg-white px-2.5 text-xs text-slate-800 focus:border-[#5E8BFF] focus:outline-none dark:border-white/[0.08] dark:bg-[#15181F] dark:text-[#E2E6EC]"
                           />
 
                           <div className="relative col-span-2 flex items-center sm:col-span-1">
@@ -345,12 +446,11 @@ export const SmartImportSheet: React.FC<SmartImportSheetProps> = ({
                               }
                               placeholder="Ort (Wo)"
                               aria-label="Ort"
-                              className="min-h-[38px] w-full rounded-lg border border-slate-200 bg-white pl-8 pr-2.5 text-xs text-slate-800 placeholder:text-slate-400 focus:border-[#5E8BFF] focus:outline-none dark:border-white/[0.08] dark:bg-[#15181F] dark:text-[#E2E6EC] dark:placeholder:text-[#636B78]"
+                              className="min-h-[40px] w-full rounded-lg border border-slate-200 bg-white pl-8 pr-2.5 text-xs text-slate-800 placeholder:text-slate-400 focus:border-[#5E8BFF] focus:outline-none dark:border-white/[0.08] dark:bg-[#15181F] dark:text-[#E2E6EC] dark:placeholder:text-[#636B78]"
                             />
                           </div>
                         </div>
 
-                        {/* Row 3: Priority, Category, Recurrence */}
                         <div className="mt-2 grid grid-cols-3 gap-2">
                           <select
                             value={draft.priority}
@@ -360,7 +460,7 @@ export const SmartImportSheet: React.FC<SmartImportSheetProps> = ({
                               })
                             }
                             aria-label="Priorität"
-                            className="min-h-[36px] rounded-lg border border-slate-200 bg-white px-2 text-xs text-slate-700 focus:border-[#5E8BFF] focus:outline-none dark:border-white/[0.08] dark:bg-[#15181F] dark:text-[#D5DBE3]"
+                            className="min-h-[38px] rounded-lg border border-slate-200 bg-white px-2 text-xs text-slate-700 focus:border-[#5E8BFF] focus:outline-none dark:border-white/[0.08] dark:bg-[#15181F] dark:text-[#D5DBE3]"
                           >
                             <option value="high">Prio Hoch</option>
                             <option value="medium">Prio Mittel</option>
@@ -375,7 +475,7 @@ export const SmartImportSheet: React.FC<SmartImportSheetProps> = ({
                               })
                             }
                             aria-label="Kategorie"
-                            className="min-h-[36px] rounded-lg border border-slate-200 bg-white px-2 text-xs text-slate-700 focus:border-[#5E8BFF] focus:outline-none dark:border-white/[0.08] dark:bg-[#15181F] dark:text-[#D5DBE3]"
+                            className="min-h-[38px] rounded-lg border border-slate-200 bg-white px-2 text-xs text-slate-700 focus:border-[#5E8BFF] focus:outline-none dark:border-white/[0.08] dark:bg-[#15181F] dark:text-[#D5DBE3]"
                           >
                             <option value="">Ohne Kategorie</option>
                             {categories.map((cat) => (
@@ -393,7 +493,7 @@ export const SmartImportSheet: React.FC<SmartImportSheetProps> = ({
                               })
                             }
                             aria-label="Wiederholung"
-                            className="min-h-[36px] rounded-lg border border-slate-200 bg-white px-2 text-xs text-slate-700 focus:border-[#5E8BFF] focus:outline-none dark:border-white/[0.08] dark:bg-[#15181F] dark:text-[#D5DBE3]"
+                            className="min-h-[38px] rounded-lg border border-slate-200 bg-white px-2 text-xs text-slate-700 focus:border-[#5E8BFF] focus:outline-none dark:border-white/[0.08] dark:bg-[#15181F] dark:text-[#D5DBE3]"
                           >
                             <option value="none">Einmalig</option>
                             <option value="daily">Täglich</option>
@@ -412,7 +512,7 @@ export const SmartImportSheet: React.FC<SmartImportSheetProps> = ({
                             }
                             placeholder="Notiz"
                             aria-label="Notiz"
-                            className="mt-2 min-h-[34px] w-full rounded-lg border border-slate-200/80 bg-white px-2.5 text-xs text-slate-600 focus:border-[#5E8BFF] focus:outline-none dark:border-white/[0.06] dark:bg-[#15181F] dark:text-[#9BA3B0]"
+                            className="mt-2 min-h-[36px] w-full rounded-lg border border-slate-200/80 bg-white px-2.5 text-xs text-slate-600 focus:border-[#5E8BFF] focus:outline-none dark:border-white/[0.06] dark:bg-[#15181F] dark:text-[#9BA3B0]"
                           />
                         )}
                       </div>
@@ -421,15 +521,15 @@ export const SmartImportSheet: React.FC<SmartImportSheetProps> = ({
                 </div>
               )}
 
-              {usedEngine && drafts.length === 0 && (
-                <div className="rounded-xl border border-slate-200/80 p-5 text-center text-sm text-slate-500 dark:border-white/[0.07] dark:text-[#8E96A4]">
-                  Es konnten keine Aufgaben erkannt werden. Schreibe jede Aufgabe am besten in eine eigene Zeile (z. B. mit Uhrzeit oder Ort).
+              {usedEngine && drafts.length === 0 && inputText.trim().length > 0 && (
+                <div className="rounded-xl border border-slate-200/80 p-4 text-center text-xs text-slate-500 dark:border-white/[0.07] dark:text-[#8E96A4]">
+                  Schreibe jede Aufgabe am besten in eine eigene Zeile (z. B. mit Uhrzeit oder Ort).
                 </div>
               )}
             </div>
 
-            {/* Footer */}
-            <div className="flex items-center justify-between gap-3 border-t border-slate-200/75 px-5 py-3.5 pb-safe dark:border-white/[0.06]">
+            {/* Sticky Bottom Footer */}
+            <div className="flex shrink-0 items-center justify-between gap-3 border-t border-slate-200/75 px-5 py-3.5 pb-safe dark:border-white/[0.06]">
               <button
                 type="button"
                 onClick={onClose}
@@ -440,7 +540,7 @@ export const SmartImportSheet: React.FC<SmartImportSheetProps> = ({
 
               <button
                 type="button"
-                disabled={selectedDrafts.length === 0}
+                disabled={!canImport}
                 onClick={handleConfirmImport}
                 className="min-h-[44px] flex-1 rounded-xl bg-[#5E8BFF] px-5 text-sm font-medium text-white transition-all hover:bg-[#4E7CF5] active:scale-[0.98] disabled:opacity-35 sm:flex-none"
               >

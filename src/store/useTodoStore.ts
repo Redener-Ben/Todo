@@ -16,7 +16,7 @@ import {
 import { getTodayISO, isTaskCompletedOnDate, isTaskScheduledOnDate } from '../utils/date';
 
 const STORAGE_KEY = 'klarheit_todo_state_v1';
-const STORAGE_VERSION = 1;
+const STORAGE_VERSION = 2;
 
 function generateId(prefix: string): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -40,9 +40,19 @@ function loadInitialState(): PersistedPayload {
     if (!Array.isArray(parsed.tasks) || !Array.isArray(parsed.categories)) {
       throw new Error('Ungültige Datenstruktur');
     }
-    return {
-      version: STORAGE_VERSION,
-      tasks: parsed.tasks.map((t) => ({
+
+    const storedVersion = typeof parsed.version === 'number' ? parsed.version : 1;
+
+    // On upgrade from v1 -> v2, remove untouched starter demo tasks (task-welcome-*)
+    // while keeping any task the user created or edited.
+    const cleanedTasks = parsed.tasks
+      .filter((t) => {
+        if (storedVersion < 2 && typeof t.id === 'string' && t.id.startsWith('task-welcome-')) {
+          return false;
+        }
+        return true;
+      })
+      .map((t) => ({
         ...t,
         notes: typeof t.notes === 'string' ? t.notes : '',
         completedDates: Array.isArray(t.completedDates) ? t.completedDates : [],
@@ -53,7 +63,11 @@ function loadInitialState(): PersistedPayload {
         location: typeof t.location === 'string' ? t.location : '',
         categoryId: t.categoryId ?? null,
         completedAt: t.completedAt ?? null,
-      })),
+      }));
+
+    return {
+      version: STORAGE_VERSION,
+      tasks: cleanedTasks,
       categories: parsed.categories,
       settings: {
         ...DEFAULT_SETTINGS,
@@ -84,6 +98,9 @@ export interface TaskInput {
 
 export function useTodoStore() {
   const [state, setState] = useState<PersistedPayload>(() => loadInitialState());
+  const stateRef = useRef<PersistedPayload>(state);
+  stateRef.current = state;
+
   const [undoAction, setUndoAction] = useState<UndoAction | null>(null);
   const [dueReminderToast, setDueReminderToast] = useState<Task | null>(null);
   const undoTimerRef = useRef<number | null>(null);
@@ -137,7 +154,9 @@ export function useTodoStore() {
           ) {
             try {
               new Notification('Erinnerung · Klarheit', {
-                body: `${task.title}${task.notes ? ` — ${task.notes}` : ''}`,
+                body: `${task.title}${task.location ? ` (${task.location})` : ''}${
+                  task.notes ? ` — ${task.notes}` : ''
+                }`,
                 icon: '/pwa-192x192.png',
                 tag: key,
               });
@@ -161,7 +180,7 @@ export function useTodoStore() {
     setUndoAction({ label, restore });
     undoTimerRef.current = window.setTimeout(() => {
       setUndoAction(null);
-    }, 4500);
+    }, 5000);
   }, []);
 
   const dismissUndo = useCallback(() => {
@@ -223,17 +242,14 @@ export function useTodoStore() {
 
       if (created.length === 0) return [];
 
-      let snapshot: Task[] = [];
-      setState((prev) => {
-        snapshot = prev.tasks;
-        return {
-          ...prev,
-          tasks: [...created, ...prev.tasks],
-        };
-      });
+      const snapshot = stateRef.current.tasks;
+      setState((prev) => ({
+        ...prev,
+        tasks: [...created, ...prev.tasks],
+      }));
 
       showUndo(
-        `${created.length} ${created.length === 1 ? 'Aufgabe' : 'Aufgaben'} importiert`,
+        `${created.length} ${created.length === 1 ? 'Aufgabe' : 'Aufgaben'} hinzugefügt`,
         () => {
           setState((prev) => ({ ...prev, tasks: snapshot }));
         }
@@ -262,18 +278,16 @@ export function useTodoStore() {
 
   const toggleTaskCompletion = useCallback(
     (id: string, targetDateISO: string = getTodayISO()) => {
-      let previousTasksSnapshot: Task[] = [];
-      let actionLabel = '';
+      const snapshot = stateRef.current.tasks;
+      const targetTask = snapshot.find((t) => t.id === id);
+      if (!targetTask) return;
 
-      setState((prev) => {
-        previousTasksSnapshot = prev.tasks;
-        const targetTask = prev.tasks.find((t) => t.id === id);
-        if (!targetTask) return prev;
+      const currentlyDone = isTaskCompletedOnDate(targetTask, targetDateISO);
+      const actionLabel = currentlyDone ? 'Als offen markiert' : 'Aufgabe erledigt';
 
-        const currentlyDone = isTaskCompletedOnDate(targetTask, targetDateISO);
-        actionLabel = currentlyDone ? 'Als offen markiert' : 'Aufgabe erledigt';
-
-        const updatedTasks = prev.tasks.map((task) => {
+      setState((prev) => ({
+        ...prev,
+        tasks: prev.tasks.map((task) => {
           if (task.id !== id) return task;
           if (task.recurrence === 'none') {
             return {
@@ -282,7 +296,6 @@ export function useTodoStore() {
               completedAt: !currentlyDone ? new Date().toISOString() : null,
             };
           }
-          // Recurring task: toggle targetDateISO inside completedDates
           const nextDates = currentlyDone
             ? task.completedDates.filter((d) => d !== targetDateISO)
             : Array.from(new Set([...task.completedDates, targetDateISO])).sort();
@@ -291,30 +304,25 @@ export function useTodoStore() {
             completedDates: nextDates,
             completedAt: !currentlyDone ? new Date().toISOString() : task.completedAt,
           };
-        });
+        }),
+      }));
 
-        return { ...prev, tasks: updatedTasks };
+      showUndo(actionLabel, () => {
+        setState((prev) => ({ ...prev, tasks: snapshot }));
       });
-
-      if (actionLabel) {
-        showUndo(actionLabel, () => {
-          setState((prev) => ({ ...prev, tasks: previousTasksSnapshot }));
-        });
-      }
     },
     [showUndo]
   );
 
   const deleteTask = useCallback(
     (id: string) => {
-      let snapshot: Task[] = [];
-      setState((prev) => {
-        snapshot = prev.tasks;
-        return {
-          ...prev,
-          tasks: prev.tasks.filter((t) => t.id !== id),
-        };
-      });
+      const snapshot = stateRef.current.tasks;
+      if (!snapshot.some((t) => t.id === id)) return;
+
+      setState((prev) => ({
+        ...prev,
+        tasks: prev.tasks.filter((t) => t.id !== id),
+      }));
 
       showUndo('Aufgabe gelöscht', () => {
         setState((prev) => ({ ...prev, tasks: snapshot }));
@@ -324,14 +332,14 @@ export function useTodoStore() {
   );
 
   const clearCompletedTasks = useCallback(() => {
-    let snapshot: Task[] = [];
-    setState((prev) => {
-      snapshot = prev.tasks;
-      return {
-        ...prev,
-        tasks: prev.tasks.filter((t) => !(t.recurrence === 'none' && t.completed)),
-      };
-    });
+    const snapshot = stateRef.current.tasks;
+    const hasCompleted = snapshot.some((t) => t.recurrence === 'none' && t.completed);
+    if (!hasCompleted) return;
+
+    setState((prev) => ({
+      ...prev,
+      tasks: prev.tasks.filter((t) => !(t.recurrence === 'none' && t.completed)),
+    }));
 
     showUndo('Erledigte Aufgaben entfernt', () => {
       setState((prev) => ({ ...prev, tasks: snapshot }));
@@ -363,22 +371,19 @@ export function useTodoStore() {
 
   const deleteCategory = useCallback(
     (id: string) => {
-      let prevSnapshot: PersistedPayload | null = null;
-      setState((prev) => {
-        prevSnapshot = prev;
-        return {
-          ...prev,
-          categories: prev.categories.filter((c) => c.id !== id),
-          tasks: prev.tasks.map((t) =>
-            t.categoryId === id ? { ...t, categoryId: null } : t
-          ),
-        };
-      });
+      const prevSnapshot = stateRef.current;
+      if (!prevSnapshot.categories.some((c) => c.id === id)) return;
+
+      setState((prev) => ({
+        ...prev,
+        categories: prev.categories.filter((c) => c.id !== id),
+        tasks: prev.tasks.map((t) =>
+          t.categoryId === id ? { ...t, categoryId: null } : t
+        ),
+      }));
 
       showUndo('Kategorie gelöscht', () => {
-        if (prevSnapshot) {
-          setState(prevSnapshot);
-        }
+        setState(prevSnapshot);
       });
     },
     [showUndo]
@@ -396,11 +401,11 @@ export function useTodoStore() {
 
   const exportBackupJSON = useCallback((): string => {
     const payload: PersistedPayload = {
-      ...state,
+      ...stateRef.current,
       exportedAt: new Date().toISOString(),
     };
     return JSON.stringify(payload, null, 2);
-  }, [state]);
+  }, []);
 
   const importBackupJSON = useCallback((jsonText: string): { ok: boolean; message: string } => {
     try {
@@ -416,7 +421,10 @@ export function useTodoStore() {
           notes: typeof t.notes === 'string' ? t.notes : '',
           completed: Boolean(t.completed),
           completedDates: Array.isArray(t.completedDates) ? t.completedDates : [],
-          priority: t.priority === 'high' || t.priority === 'medium' || t.priority === 'low' ? t.priority : 'medium',
+          priority:
+            t.priority === 'high' || t.priority === 'medium' || t.priority === 'low'
+              ? t.priority
+              : 'medium',
           categoryId: typeof t.categoryId === 'string' ? t.categoryId : null,
           dueDate: typeof t.dueDate === 'string' ? t.dueDate : null,
           dueTime: typeof t.dueTime === 'string' ? t.dueTime : null,
@@ -454,13 +462,13 @@ export function useTodoStore() {
   }, []);
 
   const resetAllData = useCallback(() => {
-    setState({
+    setState((prev) => ({
       version: STORAGE_VERSION,
       tasks: [],
       categories: createInitialCategories(),
-      settings: state.settings,
-    });
-  }, [state.settings]);
+      settings: prev.settings,
+    }));
+  }, []);
 
   return {
     tasks: state.tasks,

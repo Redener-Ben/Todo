@@ -141,17 +141,17 @@ export const TaskSheet: React.FC<TaskSheetProps> = ({
 
           {/* Bottom Sheet / Modal Container */}
           <motion.div
-            initial={{ opacity: 0, y: 40 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: 32 }}
-            transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
-            className="relative z-10 flex max-h-[92dvh] w-full flex-col overflow-hidden rounded-t-3xl border border-slate-200 bg-white dark:border-white/[0.08] dark:bg-[#131519] sm:max-w-lg sm:rounded-2xl"
+            initial={{ opacity: 0, scale: 0.98 }}
+            animate={{ opacity: 1, scale: 1 }}
+            exit={{ opacity: 0, scale: 0.98 }}
+            transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
+            className="relative z-10 flex max-h-[90dvh] w-full flex-col overflow-hidden rounded-t-3xl border border-slate-200 bg-white dark:border-white/[0.08] dark:bg-[#131519] sm:max-w-lg sm:rounded-2xl"
           >
             {/* Mobile grab handle */}
-            <div className="mx-auto mt-2.5 h-1.5 w-10 rounded-full bg-slate-200 dark:bg-white/[0.14] sm:hidden" />
+            <div className="mx-auto mt-2.5 h-1.5 w-10 shrink-0 rounded-full bg-slate-200 dark:bg-white/[0.14] sm:hidden" />
 
             {/* Sheet Header */}
-            <div className="flex items-center justify-between border-b border-slate-200/75 px-5 py-3.5 dark:border-white/[0.06]">
+            <div className="flex shrink-0 items-center justify-between border-b border-slate-200/75 px-5 py-3.5 dark:border-white/[0.06]">
               <h2
                 id="task-sheet-title"
                 className="font-display text-base font-semibold text-slate-900 dark:text-[#F2F4F7]"
@@ -169,7 +169,7 @@ export const TaskSheet: React.FC<TaskSheetProps> = ({
             </div>
 
             {/* Scrollable Body */}
-            <form id="task-editor-form" onSubmit={handleSubmit} className="flex-1 space-y-5 overflow-y-auto px-5 py-5">
+            <form id="task-editor-form" onSubmit={handleSubmit} className="flex-1 space-y-5 overflow-y-auto overscroll-contain px-5 py-5">
               {/* Title */}
               <div>
                 <label
@@ -186,7 +186,7 @@ export const TaskSheet: React.FC<TaskSheetProps> = ({
                   value={title}
                   onChange={(e) => setTitle(e.target.value)}
                   placeholder="Was möchtest du erledigen?"
-                  className="mt-1.5 min-h-[46px] w-full rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 text-[15px] font-medium text-slate-900 placeholder:text-slate-400 focus:border-[#5E8BFF] focus:bg-white focus:outline-none dark:border-white/[0.08] dark:bg-[#0E1014] dark:text-[#F2F4F7] dark:placeholder:text-[#636B78]"
+                  className="mt-1.5 min-h-[46px] w-full rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 text-[15px] font-medium text-slate-900 placeholder:text-slate-400 focus:border-[#5E8BFF] focus:bg-white focus:outline-none dark:border-white/[0.08] dark:bg-[#0E1014] dark:text-[#F2F4F7] dark:placeholder:text-[#636B78] dark:focus:bg-[#11141B]"
                 />
               </div>
 
@@ -204,7 +204,7 @@ export const TaskSheet: React.FC<TaskSheetProps> = ({
                   value={notes}
                   onChange={(e) => setNotes(e.target.value)}
                   placeholder="Details, Einkaufsliste oder Gedanken zu dieser Aufgabe…"
-                  className="mt-1.5 w-full resize-none rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5 text-sm leading-relaxed text-slate-900 placeholder:text-slate-400 focus:border-[#5E8BFF] focus:bg-white focus:outline-none dark:border-white/[0.08] dark:bg-[#0E1014] dark:text-[#F2F4F7] dark:placeholder:text-[#636B78]"
+                  className="mt-1.5 w-full resize-none rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5 text-sm leading-relaxed text-slate-900 placeholder:text-slate-400 focus:border-[#5E8BFF] focus:bg-white focus:outline-none dark:border-white/[0.08] dark:bg-[#0E1014] dark:text-[#F2F4F7] dark:placeholder:text-[#636B78] dark:focus:bg-[#11141B]"
                 />
               </div>
 
@@ -317,6 +317,19 @@ export const TaskSheet: React.FC<TaskSheetProps> = ({
                     >
                       +7 Tage
                     </button>
+                    {(dueDate || dueTime) && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDueDate('');
+                          setDueTime('');
+                          setReminderEnabled(false);
+                        }}
+                        className="rounded-lg px-2 py-1 text-xs font-medium text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:text-[#6B7380] dark:hover:bg-white/[0.06] dark:hover:text-[#D5DBE3]"
+                      >
+                        Leeren
+                      </button>
+                    )}
                   </div>
                 </div>
 
@@ -364,7 +377,7 @@ export const TaskSheet: React.FC<TaskSheetProps> = ({
                   value={location}
                   onChange={(e) => setLocation(e.target.value)}
                   placeholder="z. B. Innenstadt, Fitnessstudio, Büro, Zuhause…"
-                  className="mt-1.5 min-h-[44px] w-full rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#5E8BFF] focus:bg-white focus:outline-none dark:border-white/[0.08] dark:bg-[#0E1014] dark:text-[#F2F4F7] dark:placeholder:text-[#636B78]"
+                  className="mt-1.5 min-h-[44px] w-full rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#5E8BFF] focus:bg-white focus:outline-none dark:border-white/[0.08] dark:bg-[#0E1014] dark:text-[#F2F4F7] dark:placeholder:text-[#636B78] dark:focus:bg-[#11141B]"
                 />
               </div>
 
