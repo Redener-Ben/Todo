@@ -1,0 +1,14 @@
+{
+  "appId": "de.klarheit.todo.personal",
+  "appName": "Klarheit",
+  "webDir": "dist",
+  "android": {
+    "backgroundColor": "#0B0C0E",
+    "allowMixedContent": false,
+    "captureInput": true,
+    "webContentsDebuggingEnabled": false
+  },
+  "server": {
+    "androidScheme": "https"
+  }
+}

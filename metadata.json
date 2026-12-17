@@ -1,0 +1,6 @@
+{
+  "name": "Klarheit — Persönliche Aufgaben",
+  "description": "Minimalistische, 100 % lokale und offline-fähige To-do-App für Android und Web ohne Login oder Cloud-Zwang.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
